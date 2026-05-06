@@ -1,0 +1,10 @@
+# 忽略整个目录
+node_modules/
+dist/
+target/
+
+# 忽略任意层级同名目录
+**/build/
+
+# 忽略特定路径下的目录
+src-tauri/target/
