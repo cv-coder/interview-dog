@@ -1,6 +1,22 @@
 import { useSettingsStore } from "../stores/settings";
 import { useInterviewStore } from "../stores/interview";
 
+function buildRequest(settings: ReturnType<typeof useSettingsStore>, path: string, deploymentKey: string) {
+  if (settings.apiProvider === "azure") {
+    // Azure: 用户自己输入完整 URL，代码只追加 api-version
+    const base = settings.apiBaseUrl.replace(/\/$/, "");
+    const sep = base.includes("?") ? "&" : "?";
+    const url = `${base}${sep}api-version=${settings.azureApiVersion}`;
+    const headers: Record<string, string> = { "api-key": settings.apiKey };
+    return { url, headers };
+  } else {
+    const base = settings.apiBaseUrl.replace(/\/$/, "");
+    const url = `${base}/${path}`;
+    const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
+    return { url, headers };
+  }
+}
+
 export async function transcribeAudio(
   audioBlob: Blob
 ): Promise<string> {
@@ -12,19 +28,16 @@ export async function transcribeAudio(
     formData.append("language", settings.language);
   }
 
-  const response = await fetch(
-    `${settings.apiBaseUrl}/audio/transcriptions`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${settings.apiKey}`,
-      },
-      body: formData,
-    }
-  );
+  const { url, headers } = buildRequest(settings, "audio/transcriptions", "whisper");
+  const response = await fetch(url, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
 
   if (!response.ok) {
-    throw new Error(`Whisper API error: ${response.status}`);
+    const body = await response.text().catch(() => "");
+    throw new Error(`Whisper API error: ${response.status}\nURL: ${url}\n${body}`);
   }
 
   const data = await response.json();
@@ -40,25 +53,37 @@ export async function* streamChatCompletion(
   const systemPrompt = buildSystemPrompt(interview.resumeText);
   const contextMessages = buildContextMessages(interview.messages);
 
-  const response = await fetch(`${settings.apiBaseUrl}/chat/completions`, {
+  const { url, headers } = buildRequest(settings, "chat/completions", "chat");
+  const isResponsesApi = url.includes("/responses");
+  const body = isResponsesApi
+    ? {
+        model: settings.chatModel,
+        stream: true,
+        input: [
+          { role: "system", content: systemPrompt },
+          ...contextMessages,
+          { role: "user", content: `面试官的问题：${question}\n\n请根据我的简历给出专业、简洁的回答。` },
+        ],
+      }
+    : {
+        model: settings.chatModel,
+        stream: true,
+        messages: [
+          { role: "system", content: systemPrompt },
+          ...contextMessages,
+          { role: "user", content: `面试官的问题：${question}\n\n请根据我的简历给出专业、简洁的回答。` },
+        ],
+      };
+
+  const response = await fetch(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${settings.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: settings.chatModel,
-      stream: true,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...contextMessages,
-        { role: "user", content: `面试官的问题：${question}\n\n请根据我的简历给出专业、简洁的回答。` },
-      ],
-    }),
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
 
   if (!response.ok) {
-    throw new Error(`Chat API error: ${response.status}`);
+    const body = await response.text().catch(() => "");
+    throw new Error(`Chat API error: ${response.status}\nURL: ${url}\n${body}`);
   }
 
   const reader = response.body!.getReader();
@@ -81,8 +106,15 @@ export async function* streamChatCompletion(
 
       try {
         const parsed = JSON.parse(data);
-        const content = parsed.choices?.[0]?.delta?.content;
-        if (content) yield content;
+        // Responses API: {"type":"response.output_text.delta","delta":"text"}
+        if (parsed.type === "response.output_text.delta" && typeof parsed.delta === "string") {
+          yield parsed.delta;
+          continue;
+        }
+        if (parsed.type === "response.completed") return;
+        // Chat Completions API
+        const chatContent = parsed.choices?.[0]?.delta?.content;
+        if (chatContent) yield chatContent;
       } catch {
         // skip malformed JSON
       }

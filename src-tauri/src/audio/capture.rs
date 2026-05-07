@@ -50,9 +50,11 @@ pub fn stop_capture() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 fn start_microphone_capture(window: tauri::Window) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let win = window.clone();
     std::thread::spawn(move || {
         if let Err(e) = run_microphone_capture(window) {
             eprintln!("Microphone capture error: {}", e);
+            let _ = win.emit("audio-capture-error", e.to_string());
         }
     });
     Ok(())
@@ -64,14 +66,19 @@ fn run_microphone_capture(window: tauri::Window) -> Result<(), Box<dyn std::erro
         .default_input_device()
         .ok_or("No input device found")?;
 
-    let config = cpal::StreamConfig {
-        channels: 1,
-        sample_rate: cpal::SampleRate(16000),
-        buffer_size: cpal::BufferSize::Default,
-    };
+    // 使用设备支持的默认配置，避免采样率不匹配
+    let supported = device.default_input_config()?;
+    let device_sample_rate = supported.sample_rate().0;
+    let device_channels = supported.channels() as usize;
 
-    let mut vad = VoiceActivityDetector::new(16000, 0.02, 1500);
+    eprintln!("Microphone: sample_rate={}, channels={}", device_sample_rate, device_channels);
+
+    let config = supported.into();
+    let target_sample_rate = 16000u32;
+
+    let mut vad = VoiceActivityDetector::new(target_sample_rate as usize, 0.01, 1500);
     let window_clone = window.clone();
+    let mut resample_buf: Vec<f32> = Vec::new();
 
     let stream = device.build_input_stream(
         &config,
@@ -79,19 +86,49 @@ fn run_microphone_capture(window: tauri::Window) -> Result<(), Box<dyn std::erro
             if !CAPTURING.load(Ordering::SeqCst) {
                 return;
             }
-            if let Some(segment_samples) = vad.process(data) {
-                let wav_data = encoder::encode_wav(&segment_samples, 16000);
-                let base64_data = base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    &wav_data,
-                );
-                let duration_ms = (segment_samples.len() as u64 * 1000) / 16000;
-                let segment = AudioSegment {
-                    source: "microphone".to_string(),
-                    data: base64_data,
-                    duration_ms,
-                };
-                let _ = window_clone.emit("audio-segment", &segment);
+            // 混合多声道为单声道
+            let mono: Vec<f32> = if device_channels > 1 {
+                data.chunks(device_channels)
+                    .map(|ch| ch.iter().sum::<f32>() / device_channels as f32)
+                    .collect()
+            } else {
+                data.to_vec()
+            };
+            // 线性重采样到 16000Hz
+            let resampled = if device_sample_rate != target_sample_rate {
+                let ratio = target_sample_rate as f64 / device_sample_rate as f64;
+                let out_len = (mono.len() as f64 * ratio) as usize;
+                (0..out_len).map(|i| {
+                    let src = i as f64 / ratio;
+                    let idx = src as usize;
+                    let frac = (src - idx as f64) as f32;
+                    let a = mono.get(idx).copied().unwrap_or(0.0);
+                    let b = mono.get(idx + 1).copied().unwrap_or(0.0);
+                    a + (b - a) * frac
+                }).collect::<Vec<f32>>()
+            } else {
+                mono
+            };
+
+            resample_buf.extend_from_slice(&resampled);
+
+            // 每积累 512 个样本送给 VAD
+            while resample_buf.len() >= 512 {
+                let chunk: Vec<f32> = resample_buf.drain(..512).collect();
+                if let Some(segment_samples) = vad.process(&chunk) {
+                    let wav_data = encoder::encode_wav(&segment_samples, target_sample_rate);
+                    let base64_data = base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &wav_data,
+                    );
+                    let duration_ms = (segment_samples.len() as u64 * 1000) / target_sample_rate as u64;
+                    let segment = AudioSegment {
+                        source: "microphone".to_string(),
+                        data: base64_data,
+                        duration_ms,
+                    };
+                    let _ = window_clone.emit("audio-segment", &segment);
+                }
             }
         },
         |err| eprintln!("Microphone stream error: {}", err),
@@ -99,12 +136,14 @@ fn run_microphone_capture(window: tauri::Window) -> Result<(), Box<dyn std::erro
     )?;
 
     stream.play()?;
+    eprintln!("Microphone capture started");
 
     // Keep stream alive until capture stops
     while CAPTURING.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
+    eprintln!("Microphone capture stopped");
     Ok(())
 }
 

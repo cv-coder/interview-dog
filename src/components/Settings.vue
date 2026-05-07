@@ -19,20 +19,41 @@ const interview = useInterviewStore();
         />
       </div>
       <div class="form-group">
-        <label>API Base URL</label>
+        <label>API 服务商</label>
+        <select v-model="settings.apiProvider">
+          <option value="openai">OpenAI / 兼容接口</option>
+          <option value="azure">Azure OpenAI</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>{{ settings.apiProvider === 'azure' ? 'Azure 完整请求 URL' : 'API Base URL' }}</label>
         <input
           type="text"
           v-model="settings.apiBaseUrl"
-          placeholder="https://api.openai.com/v1"
+          :placeholder="settings.apiProvider === 'azure'
+            ? 'https://{resource}.openai.azure.com/openai/deployments/{deployment}/chat/completions'
+            : 'https://api.openai.com/v1'"
         />
-        <span class="hint">如使用代理或兼容API可修改此地址</span>
+        <span class="hint">
+          {{ settings.apiProvider === 'azure'
+            ? 'Azure 完整端点 URL，代码不会额外拼接路径'
+            : '如使用代理或兼容 API 可修改此地址' }}
+        </span>
+      </div>
+      <div v-if="settings.apiProvider === 'azure'" class="form-group">
+        <label>API Version</label>
+        <input
+          type="text"
+          v-model="settings.azureApiVersion"
+          placeholder="2024-02-01"
+        />
       </div>
       <div class="form-group">
-        <label>Chat 模型</label>
+        <label>{{ settings.apiProvider === 'azure' ? 'Chat Deployment 名称' : 'Chat 模型' }}</label>
         <input
           type="text"
           v-model="settings.chatModel"
-          placeholder="gpt-4o"
+          :placeholder="settings.apiProvider === 'azure' ? 'gpt-4o（部署名）' : 'gpt-4o'"
         />
       </div>
     </section>
@@ -43,15 +64,15 @@ const interview = useInterviewStore();
         <label>音频源</label>
         <div class="radio-group">
           <label class="radio-item">
-            <input type="radio" v-model="interview.captureSource" value="system" />
+            <input type="radio" :checked="interview.captureSource === 'system'" @change="interview.saveCaptureSource('system')" />
             <span>系统声音（面试官）</span>
           </label>
           <label class="radio-item">
-            <input type="radio" v-model="interview.captureSource" value="microphone" />
+            <input type="radio" :checked="interview.captureSource === 'microphone'" @change="interview.saveCaptureSource('microphone')" />
             <span>麦克风（自己）</span>
           </label>
           <label class="radio-item">
-            <input type="radio" v-model="interview.captureSource" value="both" />
+            <input type="radio" :checked="interview.captureSource === 'both'" @change="interview.saveCaptureSource('both')" />
             <span>两者都捕获</span>
           </label>
         </div>

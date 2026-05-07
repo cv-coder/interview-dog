@@ -16,23 +16,31 @@ const canStart = computed(
 );
 
 async function startInterview() {
-  interview.startInterview();
-  // Open floating window
-  const floating = new WebviewWindow("floating", {
-    url: "/floating",
-    title: "面试狗 - AI助手",
-    width: 480,
-    height: 600,
-    transparent: true,
-    decorations: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    x: 50,
-    y: 100,
-  });
-  await floating.once("tauri://error", (e) => {
-    console.error("Floating window error:", e);
-  });
+  try {
+    interview.startInterview();
+    const floating = new WebviewWindow("floating", {
+      url: "/floating",
+      title: "面试狗 - AI助手",
+      width: 480,
+      height: 600,
+      transparent: true,
+      decorations: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      x: 50,
+      y: 100,
+    });
+    await floating.once("tauri://error", (e: any) => {
+      console.error("Floating window error:", e);
+      alert(`悬浮窗创建失败: ${JSON.stringify(e)}`);
+    });
+    await floating.once("tauri://created", () => {
+      console.log("Floating window created successfully");
+    });
+  } catch (e: any) {
+    console.error("startInterview error:", e);
+    alert(`开始面试失败: ${e?.message ?? e}`);
+  }
 }
 </script>
 

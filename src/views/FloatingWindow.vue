@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, nextTick, watch } from "vue";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useInterviewStore } from "../stores/interview";
 import { useSettingsStore } from "../stores/settings";
@@ -17,13 +18,28 @@ const settings = useSettingsStore();
 const inputText = ref("");
 const chatContainer = ref<HTMLElement>();
 const isProcessing = ref(false);
+const captureStatus = ref("");
 let unlistenAudio: (() => void) | null = null;
 
 onMounted(async () => {
-  // Start audio capture
+  // 先加载持久化数据，确保 captureSource 和简历已就绪
+  await Promise.all([
+    interview.loadInterview(),
+    settings.loadSettings(),
+  ]);
+  captureStatus.value = `启动捕获: ${interview.captureSource}`;
   unlistenAudio = onAudioSegment(handleAudioSegment);
-  await startCapture(interview.captureSource);
-  interview.isCapturing = true;
+  // 监听 Rust 层捕获错误
+  listen<string>("audio-capture-error", (e) => {
+    captureStatus.value = `捕获错误: ${e.payload}`;
+  });
+  try {
+    await startCapture(interview.captureSource);
+    interview.isCapturing = true;
+    captureStatus.value = `捕获中 (${interview.captureSource})`;
+  } catch (e: any) {
+    captureStatus.value = `捕获失败: ${e?.message ?? e}`;
+  }
 });
 
 onUnmounted(async () => {
@@ -56,8 +72,9 @@ async function handleAudioSegment(segment: { source: string; data: string; durat
       interview.addMessage({ role: "interviewer", content: text });
       await generateAnswer(text);
     } else {
-      // User speaking
-      interview.addMessage({ role: "user", content: text });
+      // User speaking — 测试模式：也当作面试官提问
+      interview.addMessage({ role: "interviewer", content: text });
+      await generateAnswer(text);
     }
   } catch (err) {
     console.error("Transcription error:", err);
@@ -79,8 +96,9 @@ async function generateAnswer(question: string) {
       interview.updateMessage(msgId, fullContent, true);
     }
     interview.updateMessage(msgId, fullContent, false);
-  } catch (err) {
-    interview.updateMessage(msgId, "⚠️ 生成回答时出错，请检查API配置", false);
+  } catch (err: any) {
+    const msg = err?.message ?? String(err);
+    interview.updateMessage(msgId, `⚠️ 错误：${msg}`, false);
   } finally {
     isProcessing.value = false;
   }
@@ -145,6 +163,7 @@ function stopDrag() {
           {{ interview.isCapturing ? "监听中" : "已暂停" }}
         </span>
         <span v-if="isProcessing" class="processing">思考中...</span>
+        <span v-if="captureStatus" class="capture-status">{{ captureStatus }}</span>
       </div>
       <div class="window-controls">
         <button class="ctrl-btn" @click="handleClose">✕</button>
